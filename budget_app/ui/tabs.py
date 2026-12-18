@@ -1,7 +1,8 @@
-"""Záložky okna (Transakce, Přehled, Grafy) a tabulka, kterou používají."""
+"""Záložky okna (Transakce, Přehled, Grafy, Účty) a tabulka, kterou používají."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from tkinter import messagebox, ttk
@@ -13,10 +14,13 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
 from budget_app.ledger import Ledger
-from budget_app.models import CategoryKind, Expense, Income, Month, Movement, Transfer
+from budget_app.models import (
+    Account, BankAccount, CashAccount, CategoryKind, Expense, Income, InvestmentAccount, Month, Movement, Transfer,
+)
 from budget_app.reports import ReportService, Summary
 from budget_app.ui.forms import (
-    FORM_FOR, ExpenseForm, IncomeForm, MovementForm, TransferForm, format_date, format_money,
+    FORM_FOR, ExpenseForm, IncomeForm, MovementForm, TransferForm, format_date, format_money, parse_amount,
+    parse_date,
 )
 
 
@@ -37,6 +41,8 @@ class AppController(Protocol):
 
     def delete_movement(self, movement_id: str) -> None: ...
 
+
+    def save_account(self, account: Account, is_new: bool) -> None: ...
 
 class BaseTab(ctk.CTkFrame, ABC):
     """Společný předek všech záložek (abstraktní).
@@ -266,3 +272,86 @@ class ChartsTab(BaseTab):
                 bottom += value
         ax.set_xticks([0, 1], ["Příjmy", "Výdaje"])
         ax.set_title(f"Příjmy a výdaje podle kategorií, {month}", fontsize=11)
+
+
+
+# ===== Záložka Účty ================================================
+
+
+# druh účtu v nabídce -> třída (text beru z ClassVar kind)
+ACCOUNT_CLASSES: dict[str, type[Account]] = {
+    cls.kind: cls for cls in (BankAccount, CashAccount, InvestmentAccount)
+}
+
+
+class AccountsTab(BaseTab):
+    """Přehled účtů, přidání nového účtu a změna počátečního zůstatku."""
+
+    def __init__(self, master: ctk.CTkFrame, app: AppController) -> None:
+        super().__init__(master, app)
+        self._table = Table(self, ["Účet", "Druh", "Od", "Počáteční zůstatek", "Zůstatek dnes"],
+                            height=10, text_columns=3)
+        self._table.pack(fill="x", padx=5, pady=5)
+        self._table.bind("<<TreeviewSelect>>", lambda _event: self._load_selected())
+
+        form = ctk.CTkFrame(self)
+        form.pack(fill="x", padx=5, pady=10)
+        self._name = self._entry(form, "Název", 0)
+        self._kind = ctk.CTkOptionMenu(form, values=list(ACCOUNT_CLASSES))
+        ctk.CTkLabel(form, text="Druh").grid(row=0, column=1, padx=5, sticky="w")
+        self._kind.grid(row=1, column=1, padx=5)
+        self._balance = self._entry(form, "Počáteční zůstatek", 2)
+        self._day = self._entry(form, "Od data", 3)
+        ctk.CTkButton(form, text="Přidat účet", command=lambda: self._save(is_new=True)).grid(row=1, column=4, padx=5)
+        ctk.CTkButton(form, text="Uložit změnu", command=lambda: self._save(is_new=False)).grid(row=1, column=5, padx=5)
+        self._error = ctk.CTkLabel(form, text="", text_color="red")
+        self._error.grid(row=2, column=0, columnspan=6, sticky="w", padx=5)
+
+    @staticmethod
+    def _entry(form: ctk.CTkFrame, label: str, column: int) -> ctk.CTkEntry:
+        ctk.CTkLabel(form, text=label).grid(row=0, column=column, padx=5, sticky="w")
+        entry = ctk.CTkEntry(form, width=160)
+        entry.grid(row=1, column=column, padx=5)
+        return entry
+
+    def refresh(self) -> None:
+        today = date.today()
+        rows = [
+            (a.name, [a.name, a.kind, format_date(a.opening_date), format_money(a.opening_balance),
+                      format_money(self._app.ledger.balance_on(a.name, today))], False)
+            for a in self._app.ledger.accounts
+        ]
+        self._table.set_rows(rows)
+
+    def _load_selected(self) -> None:
+        # po kliknutí na řádek předvyplním formulář
+        selection = self._table.selection()
+        if not selection:
+            return
+        account = self._app.ledger.get_account(selection[0])
+        balance = str(account.opening_balance).replace(".", ",")
+        for entry, value in ((self._name, account.name), (self._balance, balance),
+                             (self._day, format_date(account.opening_date))):
+            entry.delete(0, "end")
+            entry.insert(0, value)
+        self._kind.set(account.kind)
+
+    def _save(self, is_new: bool) -> None:
+        try:
+            name = self._name.get().strip()
+            balance = self._balance.get().strip()
+            # prázdné nebo nulové pole = 0 Kč (parse_amount nulu nepovolí)
+            opening_balance = parse_amount(balance) if balance.strip("0, ") else Decimal(0)
+            opening_date = parse_date(self._day.get())
+            if is_new:
+                account = ACCOUNT_CLASSES[self._kind.get()](
+                    name=name, opening_date=opening_date, opening_balance=opening_balance)
+            else:
+                # druh se u existujícího účtu nemění, jen zůstatek a datum
+                old = self._app.ledger.get_account(name)
+                account = replace(old, opening_date=opening_date, opening_balance=opening_balance)
+            self._app.save_account(account, is_new)
+        except ValueError as error:
+            self._error.configure(text=str(error))
+            return
+        self._error.configure(text="")

@@ -57,6 +57,12 @@ class Ledger:
             raise ValueError(f"Účet {account.name!r} už existuje.")
         self._accounts[account.name] = account
 
+    def update_account(self, account: Account) -> None:
+        # účet najdu podle jména a vyměním (Account je taky frozen)
+        self.get_account(account.name)
+        self._accounts[account.name] = account
+
+
     def add_category(self, category: Category) -> None:
         self._categories.add(category)
 

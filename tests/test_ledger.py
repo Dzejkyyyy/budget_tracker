@@ -97,3 +97,16 @@ def test_pouzitou_kategorii_nejde_smazat(ledger: Ledger) -> None:
 
 def test_kategorie_podle_druhu(ledger: Ledger) -> None:
     assert ledger.categories_of(CategoryKind.INCOME) == (BRIGADA,)
+
+
+
+def test_uprava_pocatecniho_zustatku(ledger: Ledger) -> None:
+    kb = ledger.get_account("KB")
+    ledger.update_account(replace(kb, opening_balance=Decimal("2000")))
+    assert ledger.balance_on("KB", KONEC) == Decimal("2000")
+    assert isinstance(ledger.get_account("KB"), BankAccount)
+
+
+def test_uprava_neexistujiciho_uctu_je_chyba(ledger: Ledger) -> None:
+    with pytest.raises(ValueError):
+        ledger.update_account(BankAccount(name="Neexistuje", opening_date=ZACATEK))
